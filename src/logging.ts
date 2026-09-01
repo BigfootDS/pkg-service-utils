@@ -26,7 +26,7 @@ export interface StructuredRequestLogRecord {
 	/** Completed request method. */
 	readonly method: string;
 
-	/** Route template when Express resolved one, otherwise the query-free path. */
+	/** Route template when Express resolved one, otherwise `/unmatched`. */
 	readonly path: string;
 
 	/** Completed HTTP status code. */
@@ -49,14 +49,11 @@ export interface StructuredRequestLogRecord {
  * Minimum request shape used by the structural JSON-lines logger.
  *
  * It remains deliberately compatible with Express without importing Express at
- * runtime. Mount `requestIdMiddleware` first so the logger uses the response
- * request ID rather than falling back to an inbound header value.
+ * runtime. Mount `requestIdMiddleware` first so the logger records the
+ * canonical request ID. Without it, the record uses the safe `-` placeholder.
  */
 export interface StructuredLoggerRequest extends MorganRequestIdSource {
 	readonly method?: string;
-	readonly originalUrl?: string;
-	readonly url?: string;
-	readonly baseUrl?: string;
 	readonly route?: {
 		readonly path?: unknown;
 	};
@@ -68,6 +65,14 @@ export interface StructuredLoggerRequest extends MorganRequestIdSource {
 		readonly failureCategory?: unknown;
 	};
 }
+
+/**
+ * Fixed path marker used when Express has not resolved a route template.
+ *
+ * Logging a raw request target can expose identifiers or data embedded in a
+ * path, so unmatched requests deliberately have no path detail.
+ */
+export const UNMATCHED_REQUEST_ROUTE = "/unmatched";
 
 /**
  * Minimum response shape used by the structural JSON-lines logger.
@@ -208,7 +213,7 @@ export function createStructuredRequestLogger(
 			const record: StructuredRequestLogRecord = {
 				service: options.serviceName,
 				environment,
-				requestId: getMorganRequestIdToken(request),
+				requestId: getStructuredRequestId(request),
 				method: request.method ?? "UNKNOWN",
 				path: selectStructuredLogPath(request),
 				statusCode: response.statusCode ?? 200,
@@ -235,24 +240,17 @@ export function createStructuredRequestLogger(
  * Selects the least sensitive useful path for a structured request record.
  *
  * Express route templates remove user-specific path values. If Express did not
- * resolve a route, query parameters and fragments are stripped from the raw
- * request target so credentials or private search terms do not enter logs.
+ * resolve a route, the logger records `UNMATCHED_REQUEST_ROUTE` instead of any
+ * portion of the raw request target.
  */
 export function selectStructuredLogPath(request: StructuredLoggerRequest): string {
 	const routePath = request.route?.path;
 
 	if (typeof routePath === "string" && routePath.length > 0) {
-		return `${request.baseUrl ?? ""}${routePath}`;
+		return routePath;
 	}
 
-	const rawPath = request.originalUrl ?? request.url;
-
-	if (rawPath === undefined || rawPath === "") {
-		return "/";
-	}
-
-	const path = rawPath.split(/[?#]/, 1)[0];
-	return path === "" ? "/" : path;
+	return UNMATCHED_REQUEST_ROUTE;
 }
 
 /**
@@ -270,6 +268,18 @@ export function getStructuredFailureCategory(
 	return typeof candidate === "string" && isKnownErrorCode(candidate)
 		? { failureCategory: candidate }
 		: {};
+}
+
+/**
+ * Reads only the canonical request ID installed by `requestIdMiddleware`.
+ *
+ * The logger never falls back to `x-request-id` directly because callers fully
+ * control that header. A missing middleware installation is visible as `-`
+ * without copying any inbound header value into the structured log.
+ */
+export function getStructuredRequestId(request: StructuredLoggerRequest): string {
+	const requestId = request.bigfootds?.requestId;
+	return typeof requestId === "string" && requestId.length > 0 ? requestId : "-";
 }
 
 function getStructuredContentLength(

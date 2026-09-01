@@ -19,6 +19,7 @@ describe("Express 5 consumer compatibility", () => {
 		app.use(createStructuredRequestLogger({
 			serviceName: "express5-fixture",
 			environment: "test",
+			enabled: true,
 			writeLine: (line) => resolveLog(JSON.parse(line))
 		}));
 		app.get("/people/:personId", (_request, response) => {

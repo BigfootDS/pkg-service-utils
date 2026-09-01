@@ -138,9 +138,9 @@ app.use(createStructuredRequestLogger({
 }));
 ```
 
-Every emitted record has `service`, `environment`, `requestId`, `method`, `path`, `statusCode`, and `responseTimeMs`. It also includes `contentLength`, `callerService`, and a known shared `failureCategory` when those values are available. Route templates are preferred over raw paths. When there is no matched route, the logger removes query parameters and fragments before writing the path.
+Every emitted record has `service`, `environment`, `requestId`, `method`, `path`, `statusCode`, and `responseTimeMs`. It also includes `contentLength`, `callerService`, and a known shared `failureCategory` when those values are available. Route templates are preferred. An unmatched request always uses the fixed `/unmatched` path marker, rather than any raw request path, query string, or fragment.
 
-The logger never reads or writes request headers, request bodies, response bodies, bearer tokens, or error messages. A failure category is written only when it is a known `@bigfootds/bigfootds-shared-data` error code. This keeps accidental exception text and secret-derived strings out of request logs.
+The logger never reads or writes request headers, request bodies, response bodies, bearer tokens, or error messages. Its request ID comes only from `requestIdMiddleware`'s canonical `request.bigfootds.requestId`; a misordered or missing request-ID middleware is recorded as `-`, not an inbound header value. A failure category is written only when it is a known `@bigfootds/bigfootds-shared-data` error code. This keeps accidental exception text and secret-derived strings out of request logs.
 
 Logging is disabled by default when `NODE_ENV` is `test`. Services can pass `enabled: false` for tests that construct an app outside that environment. The older `createBigfootDSMorganLogger` export remains available for existing consumers, but new services should use `createStructuredRequestLogger`.
 

@@ -6,7 +6,9 @@ const {
 	createBigfootDSMorganLogger,
 	createStructuredRequestLogger,
 	getMorganRequestIdToken,
+	getStructuredRequestId,
 	selectStructuredLogPath,
+	UNMATCHED_REQUEST_ROUTE,
 	shouldLogRequests
 } = require("@bigfootds/bigfootds-service-utils");
 
@@ -49,7 +51,6 @@ describe("request logging helpers", () => {
 		const request = {
 			method: "POST",
 			originalUrl: "/api/v1/friends/abc123?invite=private-value",
-			baseUrl: "/api/v1",
 			route: { path: "/friends/:friendId" },
 			headers: { "x-request-id": "req_header" },
 			bigfootds: {
@@ -77,7 +78,7 @@ describe("request logging helpers", () => {
 			environment: "production",
 			requestId: "req_context",
 			method: "POST",
-			path: "/api/v1/friends/:friendId",
+			path: "/friends/:friendId",
 			statusCode: 201,
 			responseTimeMs: 75,
 			contentLength: 42,
@@ -116,7 +117,7 @@ describe("request logging helpers", () => {
 			environment: "production",
 			requestId: "req_123456",
 			method: "GET",
-			path: "/search",
+			path: "/unmatched",
 			statusCode: 500,
 			responseTimeMs: 25
 		});
@@ -126,12 +127,33 @@ describe("request logging helpers", () => {
 		assert.equal(line.includes("password"), false);
 	});
 
-	test("uses a query-free raw path when Express has not matched a route", () => {
+	test("uses a fixed safe path when Express has not matched a route", () => {
 		assert.equal(
-			selectStructuredLogPath({ originalUrl: "/health?probe=internal#fragment" }),
-			"/health"
+			selectStructuredLogPath({
+				originalUrl: "/private/secret-path?access_token=not-for-logs"
+			}),
+			UNMATCHED_REQUEST_ROUTE
 		);
-		assert.equal(selectStructuredLogPath({ url: "" }), "/");
+		assert.equal(
+			selectStructuredLogPath({ url: "/another-secret-path" }),
+			UNMATCHED_REQUEST_ROUTE
+		);
+	});
+
+	test("uses only the canonical middleware request ID", () => {
+		assert.equal(
+			getStructuredRequestId({
+				headers: { "x-request-id": "client-controlled-value" },
+				bigfootds: { requestId: "req_canonical" }
+			}),
+			"req_canonical"
+		);
+		assert.equal(
+			getStructuredRequestId({
+				headers: { "x-request-id": "client-controlled-value" }
+			}),
+			"-"
+		);
 	});
 
 	test("does not write records in test-mode disabled logging", () => {
@@ -150,6 +172,29 @@ describe("request logging helpers", () => {
 		response.emit("finish");
 
 		assert.equal(nextCalled, true);
+		assert.deepEqual(lines, []);
+	});
+
+	test("defaults to disabled logging when NODE_ENV is test", () => {
+		const originalNodeEnv = process.env.NODE_ENV;
+		process.env.NODE_ENV = "test";
+		const lines = [];
+		const response = createCompletedResponse();
+
+		try {
+			createStructuredRequestLogger({
+				serviceName: "ms-userrelations",
+				writeLine: (line) => lines.push(line)
+			})({}, response, () => {});
+			response.emit("finish");
+		} finally {
+			if (originalNodeEnv === undefined) {
+				delete process.env.NODE_ENV;
+			} else {
+				process.env.NODE_ENV = originalNodeEnv;
+			}
+		}
+
 		assert.deepEqual(lines, []);
 	});
 
