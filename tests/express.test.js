@@ -108,6 +108,7 @@ describe("Express adapters", () => {
 				requestId: "req_123456"
 			}
 		});
+		assert.equal(request.bigfootds.failureCategory, "service_token_invalid");
 	});
 
 	test("standardErrorHandler serializes service errors", () => {
@@ -138,6 +139,7 @@ describe("Express adapters", () => {
 				requestId: "req_123456"
 			}
 		});
+		assert.equal(request.bigfootds.failureCategory, "not_found");
 	});
 
 	test("standardErrorHandler delegates when headers were already sent", () => {

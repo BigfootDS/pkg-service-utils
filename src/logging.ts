@@ -1,6 +1,114 @@
 import morgan, { type Options as MorganOptions } from "morgan";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+	isKnownErrorCode,
+	type GlobalErrorCode
+} from "@bigfootds/bigfootds-shared-data";
 import { REQUEST_ID_HEADER_NAME, getHeaderValue, type HeaderRecord } from "./requestIds";
+
+/**
+ * A completed HTTP request represented as one safe JSON log line.
+ *
+ * The record intentionally excludes request headers, request bodies, response
+ * bodies, and error messages. Services can correlate requests through
+ * `requestId` without turning their console logs into a second data store.
+ */
+export interface StructuredRequestLogRecord {
+	/** Canonical service name supplied when the logger is configured. */
+	readonly service: string;
+
+	/** Runtime environment such as `development` or `production`. */
+	readonly environment: string;
+
+	/** Correlation ID installed by `requestIdMiddleware`. */
+	readonly requestId: string;
+
+	/** Completed request method. */
+	readonly method: string;
+
+	/** Route template when Express resolved one, otherwise the query-free path. */
+	readonly path: string;
+
+	/** Completed HTTP status code. */
+	readonly statusCode: number;
+
+	/** Whole milliseconds spent handling the request. */
+	readonly responseTimeMs: number;
+
+	/** Response `content-length` value when the server supplied a valid value. */
+	readonly contentLength?: number;
+
+	/** Authenticated service identity, never its declared header value or token. */
+	readonly callerService?: string;
+
+	/** Known shared error code attached by BigfootDS error middleware. */
+	readonly failureCategory?: GlobalErrorCode;
+}
+
+/**
+ * Minimum request shape used by the structural JSON-lines logger.
+ *
+ * It remains deliberately compatible with Express without importing Express at
+ * runtime. Mount `requestIdMiddleware` first so the logger uses the response
+ * request ID rather than falling back to an inbound header value.
+ */
+export interface StructuredLoggerRequest extends MorganRequestIdSource {
+	readonly method?: string;
+	readonly originalUrl?: string;
+	readonly url?: string;
+	readonly baseUrl?: string;
+	readonly route?: {
+		readonly path?: unknown;
+	};
+	readonly bigfootds?: MorganRequestIdSource["bigfootds"] & {
+		readonly startedAtMs?: number;
+		readonly serviceCaller?: {
+			readonly serviceId?: string;
+		};
+		readonly failureCategory?: unknown;
+	};
+}
+
+/**
+ * Minimum response shape used by the structural JSON-lines logger.
+ */
+export interface StructuredLoggerResponse {
+	readonly statusCode?: number;
+	once?(eventName: "finish" | "close", listener: () => void): unknown;
+	getHeader?(name: string): unknown;
+}
+
+export type StructuredRequestLogger = (
+	request: StructuredLoggerRequest,
+	response: StructuredLoggerResponse,
+	next: (error?: unknown) => void
+) => void;
+
+/**
+ * Options for creating a BigfootDS structured request logger.
+ */
+export interface StructuredRequestLoggerOptions {
+	/** Service identifier included in every emitted record. */
+	readonly serviceName: string;
+
+	/** Environment label. Defaults to `NODE_ENV`, then `development`. */
+	readonly environment?: string;
+
+	/** Whether logging is enabled. It defaults to off under `NODE_ENV=test`. */
+	readonly enabled?: boolean;
+
+	/** Clock injection for deterministic tests and non-standard runtimes. */
+	readonly nowMs?: () => number;
+
+	/**
+	 * Receives one JSON string for each completed request.
+	 *
+	 * The default uses `console.log`, which makes each call a JSON line on
+	 * standard output. Writers should not throw because logging never changes an
+	 * HTTP response.
+	 */
+	readonly writeLine?: (line: string) => void;
+}
 
 /**
  * Morgan token name for BigfootDS request IDs.
@@ -60,6 +168,130 @@ export interface BigfootDSMorganOptions<
  */
 export function shouldLogRequests(nodeEnv = process.env.NODE_ENV): boolean {
 	return nodeEnv !== "test";
+}
+
+/**
+ * Creates structural Express-compatible middleware that writes one safe JSON
+ * record after each response finishes.
+ *
+ * The middleware does not read request bodies or request headers. It expects
+ * `requestIdMiddleware` to run first, and only records an authenticated caller
+ * or failure category when earlier BigfootDS middleware has supplied the safe
+ * canonical value.
+ */
+export function createStructuredRequestLogger(
+	options: StructuredRequestLoggerOptions
+): StructuredRequestLogger {
+	const enabled = options.enabled ?? shouldLogRequests();
+
+	if (!enabled) {
+		return (_request, _response, next) => {
+			next();
+		};
+	}
+
+	const nowMs = options.nowMs ?? Date.now;
+	const environment = options.environment ?? process.env.NODE_ENV ?? "development";
+	const writeLine = options.writeLine ?? console.log;
+
+	return (request, response, next) => {
+		const startedAtMs = request.bigfootds?.startedAtMs ?? nowMs();
+		let logged = false;
+
+		const writeCompletedRequest = () => {
+			if (logged) {
+				return;
+			}
+
+			logged = true;
+
+			const record: StructuredRequestLogRecord = {
+				service: options.serviceName,
+				environment,
+				requestId: getMorganRequestIdToken(request),
+				method: request.method ?? "UNKNOWN",
+				path: selectStructuredLogPath(request),
+				statusCode: response.statusCode ?? 200,
+				responseTimeMs: Math.max(0, nowMs() - startedAtMs),
+				...getStructuredContentLength(response),
+				...getStructuredCallerService(request),
+				...getStructuredFailureCategory(request)
+			};
+
+			try {
+				writeLine(JSON.stringify(record));
+			} catch {
+				// Observability must not change the completed request response.
+			}
+		};
+
+		response.once?.("finish", writeCompletedRequest);
+		response.once?.("close", writeCompletedRequest);
+		next();
+	};
+}
+
+/**
+ * Selects the least sensitive useful path for a structured request record.
+ *
+ * Express route templates remove user-specific path values. If Express did not
+ * resolve a route, query parameters and fragments are stripped from the raw
+ * request target so credentials or private search terms do not enter logs.
+ */
+export function selectStructuredLogPath(request: StructuredLoggerRequest): string {
+	const routePath = request.route?.path;
+
+	if (typeof routePath === "string" && routePath.length > 0) {
+		return `${request.baseUrl ?? ""}${routePath}`;
+	}
+
+	const rawPath = request.originalUrl ?? request.url;
+
+	if (rawPath === undefined || rawPath === "") {
+		return "/";
+	}
+
+	const path = rawPath.split(/[?#]/, 1)[0];
+	return path === "" ? "/" : path;
+}
+
+/**
+ * Returns a safe shared error-code category when prior middleware attached one.
+ *
+ * Unknown strings are intentionally omitted rather than logged. This prevents
+ * a developer accidentally treating an exception message, database value, or
+ * secret-derived string as a log category.
+ */
+export function getStructuredFailureCategory(
+	request: StructuredLoggerRequest
+): Pick<StructuredRequestLogRecord, "failureCategory"> {
+	const candidate = request.bigfootds?.failureCategory;
+
+	return typeof candidate === "string" && isKnownErrorCode(candidate)
+		? { failureCategory: candidate }
+		: {};
+}
+
+function getStructuredContentLength(
+	response: StructuredLoggerResponse
+): Pick<StructuredRequestLogRecord, "contentLength"> {
+	const value = response.getHeader?.("content-length");
+	const contentLength = typeof value === "number"
+		? value
+		: typeof value === "string" && /^\d+$/.test(value)
+			? Number(value)
+			: undefined;
+
+	return contentLength !== undefined && Number.isSafeInteger(contentLength) && contentLength >= 0
+		? { contentLength }
+		: {};
+}
+
+function getStructuredCallerService(
+	request: StructuredLoggerRequest
+): Pick<StructuredRequestLogRecord, "callerService"> {
+	const serviceId = request.bigfootds?.serviceCaller?.serviceId;
+	return typeof serviceId === "string" && serviceId.length > 0 ? { callerService: serviceId } : {};
 }
 
 /**

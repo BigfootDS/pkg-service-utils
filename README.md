@@ -6,7 +6,7 @@ This package helps services apply the same request, error, and internal-caller c
 
 ## To-Do List
 
-- [x] Morgan logging helpers
+- [x] Structured JSON-lines request logging
 - [x] Profanity matching/normalisation helpers.
 - [ ] Broad validation helpers
 - [ ] Audit helpers
@@ -122,21 +122,31 @@ app.post(
 app.use(standardErrorHandler());
 ```
 
-## Morgan Logging
+## Structured Request Logging
 
-Use the BigfootDS Morgan logger to emit one-line request logs similar to the current microservice convention, with request ID support added:
+Use the structured logger at the HTTP composition boundary, after the request-ID middleware and before routes. It writes one JSON object to standard output for each completed request, so a log collector can parse it without reading a human-formatted sentence.
 
 ```ts
 import {
-	createBigfootDSMorganLogger,
+	createStructuredRequestLogger,
 	requestIdMiddleware
 } from "@bigfootds/bigfootds-service-utils";
 
 app.use(requestIdMiddleware());
-app.use(createBigfootDSMorganLogger());
+app.use(createStructuredRequestLogger({
+	serviceName: "ms-userrelations"
+}));
 ```
 
-Logging is disabled by default when `NODE_ENV` is `test`. The default format is exported as `BIGFOOTDS_MORGAN_FORMAT` if a service needs to pass it to Morgan directly.
+Every emitted record has `service`, `environment`, `requestId`, `method`, `path`, `statusCode`, and `responseTimeMs`. It also includes `contentLength`, `callerService`, and a known shared `failureCategory` when those values are available. Route templates are preferred over raw paths. When there is no matched route, the logger removes query parameters and fragments before writing the path.
+
+The logger never reads or writes request headers, request bodies, response bodies, bearer tokens, or error messages. A failure category is written only when it is a known `@bigfootds/bigfootds-shared-data` error code. This keeps accidental exception text and secret-derived strings out of request logs.
+
+Logging is disabled by default when `NODE_ENV` is `test`. Services can pass `enabled: false` for tests that construct an app outside that environment. The older `createBigfootDSMorganLogger` export remains available for existing consumers, but new services should use `createStructuredRequestLogger`.
+
+## Express 5 Compatibility
+
+The Express adapters and structured logger use structural TypeScript types. Express is a development-only dependency here, not a runtime package dependency. `npm test` includes a TypeScript 6 fixture that compiles an Express 5.2 app using request IDs, structured logging, service-token middleware, and the standard error handler.
 
 ## Profanity And Restricted Words
 

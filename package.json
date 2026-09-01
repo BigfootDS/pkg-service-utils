@@ -49,7 +49,8 @@
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "test": "npm run build && node --test"
+    "test": "npm run build && npm run test:types:express5 && node --test",
+    "test:types:express5": "tsc --project tsconfig.express5-consumer.json --noEmit"
   },
   "repository": {
     "type": "git",
@@ -68,8 +69,10 @@
     "morgan": "^1.11.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
     "@types/node": "^25.9.2",
+    "express": "^5.2.1",
     "typescript": "^6.0.3"
   }
 }

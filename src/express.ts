@@ -1,4 +1,7 @@
-import { ERROR_CODES } from "@bigfootds/bigfootds-shared-data";
+import {
+	ERROR_CODES,
+	type GlobalErrorCode
+} from "@bigfootds/bigfootds-shared-data";
 import {
 	createErrorResponse,
 	normalizeServiceError,
@@ -23,6 +26,14 @@ import {
  */
 export interface BigfootDSRequestContext extends ActiveRequestMetadata {
 	readonly serviceCaller?: ServiceCaller;
+
+	/**
+	 * Safe shared error code recorded by BigfootDS middleware for request logs.
+	 *
+	 * This is categorisation only. It must never carry an exception message,
+	 * stack, token, request body, or other raw diagnostic value.
+	 */
+	readonly failureCategory?: GlobalErrorCode;
 }
 
 /**
@@ -98,6 +109,10 @@ export function serviceTokenMiddleware(
 		const result = verifyServiceTokenFromHeaders(request.headers, policy);
 
 		if (!result.ok) {
+			request.bigfootds = {
+				...context,
+				failureCategory: result.errorCode
+			};
 			sendSerializedError(
 				response,
 				createErrorResponse(result.errorCode, {
@@ -132,10 +147,15 @@ export function standardErrorHandler(
 			...options,
 			requestId: options.requestId ?? request.bigfootds?.requestId
 		});
+		const context = ensureRequestContext(request, response);
+		request.bigfootds = {
+			...context,
+			failureCategory: serviceError.code
+		};
 		sendSerializedError(
 			response,
 			serializeServiceError(serviceError, {
-				requestId: options.requestId ?? request.bigfootds?.requestId
+				requestId: options.requestId ?? context.requestId
 			})
 		);
 	};
